@@ -15,6 +15,9 @@ import os
 # DATA GLOBAL
 # =========================================
 
+# Root folder proyek Anda (/mount/src/sistem_deteksi_penyakit_kulit)
+BASE_DIR = Path(__file__).resolve().parent.parent
+
 diseases_list = []
 diseases_symptoms = []
 symptom_map = {}
@@ -34,31 +37,92 @@ def preprocess():
     d_desc_map = {}
     d_treatment_map = {}
 
-    BASE_DIR = Path(__file__).resolve().parent.parent
+    
 
-    # penyakit list
-    with open(BASE_DIR / "penyakit.txt", "r", encoding="utf-8") as f:
-        diseases_list = f.read().splitlines()
+    # 1. Cari folder data secara dinamis (mengatasi masalah huruf besar/kecil)
+    def get_exact_folder_name(base_path, target_name):
+        """Mencari folder tanpa memedulikan huruf besar/kecil"""
+        if base_path.exists():
+            for folder in base_path.iterdir():
+                if folder.is_dir() and folder.name.lower() == target_name.lower():
+                    return folder
+        return base_path / target_name # fallback jika tidak ditemukan
 
+    folder_gejala = get_exact_folder_name(BASE_DIR, "Gejala_penyakit")
+    folder_deskripsi = get_exact_folder_name(BASE_DIR, "Deskripsi_penyakit")
+    folder_obat = get_exact_folder_name(BASE_DIR, "Obat_penyakit")
+
+    # 2. Cek file penyakit.txt
+    penyakit_file = BASE_DIR / "penyakit.txt"
+    if not penyakit_file.exists():
+        st.error(f"❌ File tidak ditemukan: {penyakit_file}")
+        return
+
+    with open(penyakit_file, "r", encoding="utf-8") as f:
+        diseases_list = [line.strip() for line in f.read().splitlines() if line.strip()]
+
+    # 3. Looping untuk membaca semua file penyakit
     for disease in diseases_list:
+        disease = disease.strip()
 
-        # GEJALA
-        gejala_path = BASE_DIR / "Gejala_penyakit" / f"{disease}.txt"
+        # Cari file penyakit secara case-insensitive di dalam folder gejala
+        gejala_path = None
+        if folder_gejala.exists():
+            for file_item in folder_gejala.glob("*.txt"):
+                if file_item.stem.lower() == disease.lower():
+                    gejala_path = file_item
+                    break
+
+        # Jika file tidak ditemukan lewat pencarian dinamis, gunakan path standar
+        if not gejala_path:
+            gejala_path = folder_gejala / f"{disease}.txt"
+
+        if not gejala_path.exists():
+            st.error(f"❌ File gejala tidak ditemukan untuk penyakit: {disease} di jalur {gejala_path}")
+            continue
+
+        # BACA GEJALA
         with open(gejala_path, "r", encoding="utf-8") as file:
-            s_list = file.read().splitlines()
-
+            s_list = [line.strip() for line in file.read().splitlines()]
+        
         diseases_symptoms.append(s_list)
-
-        # pakai tuple (AMAN, tanpa eval)
         symptom_map[tuple(s_list)] = disease
 
-        # DESKRIPSI
-        with open(BASE_DIR / "Deskripsi_penyakit" / f"{disease}.txt", "r", encoding="utf-8") as file:
-            d_desc_map[disease] = file.read()
+        # BACA DESKRIPSI
+        desc_path = folder_deskripsi / f"{gejala_path.stem}.txt"
+        if desc_path.exists():
+            with open(desc_path, "r", encoding="utf-8") as file:
+                d_desc_map[disease] = file.read()
+        else:
+            # Coba cari secara case-insensitive jika tidak langsung ketemu
+            found_desc = False
+            if folder_deskripsi.exists():
+                for f_item in folder_deskripsi.glob("*.txt"):
+                    if f_item.stem.lower() == disease.lower():
+                        with open(f_item, "r", encoding="utf-8") as file:
+                            d_desc_map[disease] = file.read()
+                        found_desc = True
+                        break
+            if not found_desc:
+                d_desc_map[disease] = "Deskripsi tidak tersedia."
 
-        # OBAT
-        with open(BASE_DIR / "Obat_penyakit" / f"{disease}.txt", "r", encoding="utf-8") as file:
-            d_treatment_map[disease] = file.read()
+        # BACA OBAT
+        treatment_path = folder_obat / f"{gejala_path.stem}.txt"
+        if treatment_path.exists():
+            with open(treatment_path, "r", encoding="utf-8") as file:
+                d_treatment_map[disease] = file.read()
+        else:
+            # Coba cari secara case-insensitive jika tidak langsung ketemu
+            found_treat = False
+            if folder_obat.exists():
+                for f_item in folder_obat.glob("*.txt"):
+                    if f_item.stem.lower() == disease.lower():
+                        with open(f_item, "r", encoding="utf-8") as file:
+                            d_treatment_map[disease] = file.read()
+                        found_treat = True
+                        break
+            if not found_treat:
+                d_treatment_map[disease] = "Informasi pengobatan tidak tersedia."
 
 # =========================================
 # STREAMLIT UI
@@ -142,7 +206,7 @@ if st.button("Diagnosa Penyakit"):
 
             break
 
-    # ======================
+# ======================
     # TIDAK COCOK (fallback)
     # ======================
     if not found:
@@ -151,9 +215,7 @@ if st.button("Diagnosa Penyakit"):
         max_disease = ""
 
         for key, val in symptom_map.items():
-
             count = 0
-
             for j in range(len(user_answers)):
                 if key[j] == user_answers[j] and user_answers[j] == "ya":
                     count += 1
@@ -162,16 +224,24 @@ if st.button("Diagnosa Penyakit"):
                 max_count = count
                 max_disease = val
 
-        st.warning("⚠ Penyakit tidak cocok secara pasti")
-        st.info(f"Kemungkinan mendekati: {max_disease}")
+        # KONDISI BARU: Jika max_disease tetap kosong (artinya user pilih 'tidak' semua)
+        if max_disease == "" or max_count == 0:
+            st.warning("⚠ Anda tidak memilih gejala apa pun atau tidak ada gejala 'Ya' yang cocok dengan penyakit mana pun.")
+            st.info("Silakan pilih setidaknya satu gejala yang sesuai dengan kondisi Anda.")
+        
+        else:
+            # Jalankan ini HANYA JIKA max_disease ada isinya
+            st.warning("⚠ Penyakit tidak cocok secara pasti")
+            st.info(f"Kemungkinan mendekati: {max_disease} (Kecocokan: {max_count} gejala)")
 
-        image_path = BASE_DIR / "img" / f"{max_disease}.jpg"
+            image_path = BASE_DIR / "img" / f"{max_disease}.jpg"
 
-        if image_path.exists():
-            st.image(Image.open(image_path), caption=max_disease, width=300)
+            if image_path.exists():
+                st.image(Image.open(image_path), caption=max_disease, width=300)
 
-        st.subheader("📖 Deskripsi Penyakit")
-        st.write(d_desc_map[max_disease])
+            st.subheader("📖 Deskripsi Penyakit")
+            # Menggunakan .get() lebih aman daripada [] untuk menghindari KeyError
+            st.write(d_desc_map.get(max_disease, "Deskripsi tidak tersedia."))
 
-        st.subheader("💊 Pengobatan")
-        st.write(d_treatment_map[max_disease])
+            st.subheader("💊 Pengobatan")
+            st.write(d_treatment_map.get(max_disease, "Informasi pengobatan tidak tersedia."))
